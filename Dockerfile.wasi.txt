@@ -1,0 +1,64 @@
+FROM alpine:3.23.2 AS builder
+RUN apk update
+RUN apk add curl
+
+RUN curl \
+    --location \
+    --fail \
+    --show-error \
+    --remote-name \
+    https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta/-/raw/master/bootstrap.sh
+
+RUN apk add bash
+RUN apk add jq
+RUN apk add zstd
+RUN apk add make
+
+RUN sh -c '. bootstrap.sh'
+
+RUN ln -s /root/.ghc-wasm/wasm32-wasi-ghc/bin/wasm32-wasi-ghc /usr/local/bin/
+RUN ln -s /root/.ghc-wasm/cabal/bin/cabal /usr/local/bin/
+
+RUN which wasm32-wasi-ghc
+RUN which cabal
+
+RUN wasm32-wasi-ghc --version
+RUN cabal --version
+
+RUN cabal update --verbose=2
+
+RUN ln -s /root/.ghc-wasm/wasm32-wasi-ghc/bin/wasm32-wasi-ghc /usr/local/bin/ghc
+RUN ln -s /root/.ghc-wasm/wasm32-wasi-ghc/bin/wasm32-wasi-ghc-pkg /usr/local/bin/
+RUN ln -s /root/.ghc-wasm/wasm32-wasi-ghc/bin/wasm32-wasi-ghc-pkg /usr/local/bin/ghc-pkg
+
+WORKDIR /hs-path-tool
+COPY --link ./hs-path-tool.cabal ./
+RUN cabal update --verbose
+RUN apk add ghc
+RUN which hsc2hs
+RUN cabal \
+    build \
+    --only-dependencies
+COPY --link ./src/ ./src/
+COPY --link ./app/ ./app/
+RUN cabal \
+    build
+RUN cabal \
+    list-bin \
+    hs-path-tool \
+    | fgrep -m 1 hs-path-tool.wasm \
+    | while read line; do \
+        test -f "${line}" && cp -i "${line}" /usr/local/share/; \
+    done
+RUN ls -lh /usr/local/share/hs-path-tool.wasm
+
+FROM golang:1.25.5-alpine3.23 AS demo
+RUN go install -v github.com/tetratelabs/wazero/cmd/wazero@v1.11.0
+RUN which wazero
+COPY --from=builder /usr/local/share/hs-path-tool.wasm /
+RUN printf '%s\n' helo.txt helo.png helo.txt | wazero run /hs-path-tool.wasm -- -e | sort | uniq -c
+
+FROM scratch
+COPY --from=builder /usr/local/share/hs-path-tool.wasm /
+
+CMD ["/hs-path-tool.wasm"]
